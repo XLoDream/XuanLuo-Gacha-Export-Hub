@@ -342,6 +342,36 @@ svg { fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round
 }
 .five-item-pity { font-size: 12.5px; color: var(--text); font-weight: 600; }
 .five-item-time { font-size: 11.5px; color: var(--muted); }
+/* 已有角色管理：表格弹窗（宽度由表格内容撑开，含状态列） */
+/* 网格区固定两行高度：切换角色/光锥或翻页时，分页条与下方内容位置不跳动；
+   align-content:start 保证行数不足时卡片保持正常高度，剩余空间留白在下方 */
+.team-grid { min-height: 388px; align-content: start; }
+.team-tip { font-size: 11.5px; color: var(--muted); opacity: 0.85; margin: -2px 0 10px; }
+.card-head-actions { display: flex; align-items: center; gap: 10px; }
+.team-manage-card { width: fit-content; min-width: min(560px, 94vw); max-width: 94vw; }
+.tm-tip { font-size: 12px; color: var(--muted); padding: 0 18px 12px; }
+.tm-table-wrap { max-height: 62vh; overflow: auto; padding: 0 18px 18px; }
+.tm-table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+.tm-table th, .tm-table td {
+  padding: 7px 10px;
+  text-align: left;
+  border-bottom: 1px solid var(--line);
+  white-space: nowrap;
+}
+.tm-table th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  color: var(--muted);
+  font-weight: 500;
+  background: var(--card);
+}
+.tm-name { display: flex; align-items: center; gap: 8px; }
+.tm-name img { width: 30px; height: 30px; border-radius: 6px; }
+.tm-st.tb { color: #2fa36b; }
+.tm-st.gacha { color: #4a9eff; }
+.tm-st.manual { color: #e5484d; }
+.tm-st.none { color: var(--muted); opacity: 0.7; }
 .five-empty { padding: 16px 4px 8px; }
 
 /* 绝区零：无头像，横向紧凑按钮 */
@@ -360,23 +390,40 @@ svg { fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round
 #view-zzz button.zzz-five-item { cursor: pointer; }
 
 /* ---------- 崩铁·配队 ---------- */
+/* 固定两行三列：第一行 类型/拥有/命途，第二行 属性/星级；行高恒定，切换标签不跳动 */
 .team-filters {
-  display: flex; flex-wrap: wrap; align-items: center;
+  display: grid;
+  grid-template-columns: auto auto minmax(0, 1fr);
   gap: 6px 14px;
   padding: 4px 4px 10px;
 }
+/* 第二行：星级在前、属性在后（属性占满剩余宽度） */
+.team-filters [data-filter="star"] { grid-area: 2 / 1; }
+.team-filters [data-filter="property"] { grid-area: 2 / 2 / 3 / 4; }
 .team-filter-row {
   display: flex; align-items: center; gap: 8px;
 }
 .team-filter-label {
   font-size: 12.5px; color: var(--muted); font-weight: 600;
-  white-space: nowrap;
+  white-space: nowrap; width: 34px; flex: none;
 }
 .team-filter-segs .seg,
 [data-role="teamTabs"] .seg { padding: 4px 11px; font-size: 12px; }
+/* 选项不换行，窗口过窄时行内横向滚动，保证行高恒定 */
+.team-filter-row .segmented {
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  scrollbar-width: none;
+  max-width: 100%;
+}
+.team-filter-row .segmented::-webkit-scrollbar { display: none; }
+/* 禁用的筛选行（光锥·属性）：置灰不可点 */
+.team-filter-row .segmented.disabled { opacity: 0.45; }
+.team-filter-row .segmented.disabled .seg { cursor: not-allowed; }
+/* 分页条恒定占位：单页/空列表也渲染禁用按钮，不随标签切换增删 */
 .team-pager {
   display: flex; flex-wrap: wrap; justify-content: center;
-  gap: 6px; padding: 12px 4px 4px;
+  gap: 6px; padding: 12px 4px 4px; min-height: 46px;
 }
 .team-page-btn {
   min-width: 30px; height: 30px; padding: 0 10px;
@@ -395,6 +442,13 @@ svg { fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round
   box-shadow: 0 1px 4px rgba(0,0,0,.25);
 }
 .team-empty { padding: 16px 4px 8px; }
+/* 网格为空时：提示上移覆盖预留的空白区并居中，不再掉到最下面 */
+.team-grid:empty + .team-empty:not([hidden]) {
+  margin-top: -388px;
+  height: 388px;
+  display: flex; flex-direction: column;
+  align-items: center; justify-content: center;
+}
 
 /* ---------- 崩铁·配队推荐弹窗 ---------- */
 .team-rec-card {

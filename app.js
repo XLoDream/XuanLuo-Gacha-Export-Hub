@@ -497,8 +497,8 @@ let fiveOverviewPage = { genshin: 1, hsr: 1, zzz: 1, wuwa: 1 };
 const FIVE_OVERVIEW_GAMES = ['genshin', 'hsr', 'zzz', 'wuwa'];
 // 崩铁·配队：当前选中的物品类型
 let teamTab = '角色';
-// 崩铁·配队：筛选条件（命途 / 属性 / 星级，空字符串表示全部）
-let teamFilter = { path: '', property: '', star: '' };
+// 崩铁·配队：筛选条件（拥有状态 / 命途 / 属性 / 星级，空字符串表示全部）
+let teamFilter = { owned: '', path: '', property: '', star: '' };
 // 崩铁·配队：分页（每行 7 个，每页最多 2 行 = 14 个）
 const TEAM_PAGE_SIZE = 14;
 let teamPage = 1;
@@ -1190,30 +1190,37 @@ async function renderHsrTeam() {
   // 已拥有的标记
   allItems.forEach((it) => { if (it.owned === undefined) it.owned = true; });
 
+  // 已有角色管理：手动添加的游戏赠送角色（非抽卡获得），视为已拥有但无命座/首获时间
+  const ownedExtra = (teamTab === '角色' && acc.hsrOwnedExtra) || {};
+  allItems.forEach((it) => {
+    if (it.owned === false && ownedExtra[it.name]) { it.owned = 'manual'; it.count = 1; }
+  });
+
   // 渲染筛选栏：根据当前类型下所有可用物品生成命途/属性/星级选项
   const availPath = [...new Set(allItems.map((i) => i.path).filter(Boolean))].sort();
   const availProp = [...new Set(allItems.map((i) => i.property).filter(Boolean))].sort();
   const availStar = [...new Set(allItems.map((i) => i.star).filter(Boolean))].sort((a, b) => b - a);
 
-  // 光锥没有属性，隐藏属性筛选行
-  filtersBox.querySelector('[data-filter="property"]').style.display =
-    teamTab === '光锥' ? 'none' : '';
-
-  const renderFilterRow = (key, label, values, valFormatter) => {
+  // 属性行始终保留（光锥无属性，只渲染「全部」），避免切换角色/光锥时筛选区高度跳动
+  const renderFilterRow = (key, label, values, valFormatter, disabled) => {
     const row = filtersBox.querySelector(`[data-filter="${key}"]`);
     const segs = row.querySelector('.team-filter-segs');
     const current = teamFilter[key];
-    // 若当前选中值不在可用列表中，回退为全部
-    if (current && !values.map(String).includes(String(current))) teamFilter[key] = '';
+    // 禁用的筛选强制回退「全部」；当前选中值不在可用列表中时也回退
+    if (disabled) teamFilter[key] = '';
+    else if (current && !values.map(String).includes(String(current))) teamFilter[key] = '';
     const active = teamFilter[key];
-    let html = `<button class="seg${active === '' ? ' active' : ''}" data-val="">全部</button>`;
+    const dis = disabled ? ' disabled' : '';
+    let html = `<button class="seg${active === '' ? ' active' : ''}${dis}" data-val="">全部</button>`;
     values.forEach((v) => {
       const sv = String(v);
-      html += `<button class="seg${active === sv ? ' active' : ''}" data-val="${sv}">${valFormatter ? valFormatter(v) : v}</button>`;
+      html += `<button class="seg${active === sv ? ' active' : ''}${dis}" data-val="${sv}">${valFormatter ? valFormatter(v) : v}</button>`;
     });
     segs.innerHTML = html;
+    segs.classList.toggle('disabled', !!disabled);
     segs.querySelectorAll('.seg').forEach((b) => {
       b.addEventListener('click', () => {
+        if (disabled) return;
         teamFilter[key] = b.dataset.val;
         teamPage = 1;
         renderHsrTeam();
@@ -1221,24 +1228,36 @@ async function renderHsrTeam() {
     });
   };
 
+  renderFilterRow('owned', '拥有', ['gacha', 'default', 'manual', 'none'], (v) => (
+    { gacha: '跃迁获取', default: '默认拥有', manual: '手动添加', none: '未拥有' }[v] || v
+  ));
   renderFilterRow('path', '命途', availPath);
-  renderFilterRow('property', '属性', availProp);
+  // 光锥无属性：仍展示角色同款属性选项但禁止点击，保持两行布局一致
+  const charProps = [...new Set(Object.values(srCharInfo).map((i) => i.property).filter(Boolean))].sort();
+  renderFilterRow('property', '属性', teamTab === '光锥' ? charProps : availProp, null, teamTab === '光锥');
   renderFilterRow('star', '星级', availStar, (v) => `${v}★`);
 
   // 应用筛选
   const items = allItems
     .filter((it) => {
+      if (teamFilter.owned) {
+        const k = teamFilter.owned;
+        const ok = k === 'gacha' ? it.owned === true
+          : k === 'none' ? it.owned === false
+          : it.owned === k;
+        if (!ok) return false;
+      }
       if (teamFilter.path && it.path !== teamFilter.path) return false;
       if (teamFilter.property && it.property !== teamFilter.property) return false;
       if (teamFilter.star && String(it.star) !== teamFilter.star) return false;
       return true;
     })
-    // 排序：已拥有 → 开拓者默认拥有 → 未拥有
+    // 排序：已拥有（含手动添加）→ 开拓者默认拥有 → 未拥有
     .sort((a, b) => {
-      const rank = (o) => o === true ? 0 : o === 'default' ? 1 : 2;
+      const rank = (o) => (o === true || o === 'manual') ? 0 : o === 'default' ? 1 : 2;
       const ra = rank(a.owned), rb = rank(b.owned);
       if (ra !== rb) return ra - rb;
-      if (a.owned === true) {
+      if (a.owned === true || a.owned === 'manual') {
         if (a.time !== b.time) return a.time < b.time ? 1 : -1;
         return a.name < b.name ? -1 : 1;
       }
@@ -1252,7 +1271,14 @@ async function renderHsrTeam() {
   if (!items.length) {
     grid.innerHTML = '';
     emptyTip.hidden = false;
-    const oldPager = owned.querySelector('.team-pager'); if (oldPager) oldPager.remove();
+    // 分页条保持占位，避免空列表时卡片高度跳动
+    let pager = owned.querySelector('.team-pager');
+    if (!pager) {
+      pager = document.createElement('div');
+      pager.className = 'team-pager';
+      owned.appendChild(pager);
+    }
+    pager.innerHTML = '<button class="team-page-btn" disabled>上一页</button><button class="team-page-btn active">1</button><button class="team-page-btn" disabled>下一页</button>';
     return;
   }
   emptyTip.hidden = true;
@@ -1274,8 +1300,9 @@ async function renderHsrTeam() {
     const dimCls = it.owned === false ? ' not-owned' : '';
     let timeLine;
     if (it.owned === true) timeLine = `<div class="five-item-time">首获 ${it.time}</div>`;
-    else if (it.owned === 'default') timeLine = `<div class="five-item-time" style="color:var(--accent)">默认拥有</div>`;
-    else timeLine = `<div class="five-item-time" style="opacity:.6">未拥有</div>`;
+    else if (it.owned === 'manual') timeLine = `<div class="five-item-time" style="color:#e5484d">手动添加</div>`;
+    else if (it.owned === 'default') timeLine = `<div class="five-item-time" style="color:#2fa36b">默认拥有</div>`;
+    else timeLine = `<div class="five-item-time" style="color:var(--muted);opacity:.7">未拥有</div>`;
     return `<div class="five-item${clickable}${dimCls}"${clickable ? ` data-name="${it.name.replace(/"/g, '&quot;')}"` : ''}>
       <div class="team-icon-wrap">${iconHtml}${copies}</div>
       <div class="five-item-name" style="color:${nameColor(it.name)}">${it.name}</div>
@@ -1292,27 +1319,23 @@ async function renderHsrTeam() {
     el.addEventListener('click', () => openTeamRec(el.dataset.name));
   });
 
-  // 分页控件（多页时才显示）
+  // 分页控件（始终渲染保持占位；单页时按钮为禁用态，位置不随标签切换跳动）
   let pager = owned.querySelector('.team-pager');
-  if (totalPages > 1) {
-    if (!pager) {
-      pager = document.createElement('div');
-      pager.className = 'team-pager';
-      owned.appendChild(pager);
-    }
-    const go = (pg) => { teamPage = pg; renderHsrTeam(); };
-    let btns = `<button class="team-page-btn" ${teamPage <= 1 ? 'disabled' : ''} data-go="${teamPage - 1}">上一页</button>`;
-    for (let i = 1; i <= totalPages; i++) {
-      btns += `<button class="team-page-btn${i === teamPage ? ' active' : ''}" data-go="${i}">${i}</button>`;
-    }
-    btns += `<button class="team-page-btn" ${teamPage >= totalPages ? 'disabled' : ''} data-go="${teamPage + 1}">下一页</button>`;
-    pager.innerHTML = btns;
-    pager.querySelectorAll('[data-go]').forEach((b) => {
-      b.addEventListener('click', () => go(Number(b.dataset.go)));
-    });
-  } else if (pager) {
-    pager.remove();
+  if (!pager) {
+    pager = document.createElement('div');
+    pager.className = 'team-pager';
+    owned.appendChild(pager);
   }
+  const go = (pg) => { teamPage = pg; renderHsrTeam(); };
+  let btns = `<button class="team-page-btn" ${teamPage <= 1 ? 'disabled' : ''} data-go="${teamPage - 1}">上一页</button>`;
+  for (let i = 1; i <= totalPages; i++) {
+    btns += `<button class="team-page-btn${i === teamPage ? ' active' : ''}" data-go="${i}">${i}</button>`;
+  }
+  btns += `<button class="team-page-btn" ${teamPage >= totalPages ? 'disabled' : ''} data-go="${teamPage + 1}">下一页</button>`;
+  pager.innerHTML = btns;
+  pager.querySelectorAll('[data-go]').forEach((b) => {
+    b.addEventListener('click', () => go(Number(b.dataset.go)));
+  });
 }
 
 // ---------- 崩铁·配队推荐弹窗 ----------
@@ -1325,7 +1348,8 @@ async function openTeamRec(charName) {
       if (r.type === '角色' && Number(r.rank) >= 4) ownedNames.add(r.name);
     });
   }
-  // 开拓者所有命途形态默认全部拥有
+  // 开拓者所有命途形态默认全部拥有；手动添加的游戏赠送角色同样算已拥有
+  if (acc && acc.hsrOwnedExtra) Object.keys(acc.hsrOwnedExtra).forEach((n) => ownedNames.add(n));
   Object.keys(srCharMap || {}).forEach((n) => {
     if (n.startsWith('开拓者')) ownedNames.add(n);
   });
@@ -1380,9 +1404,67 @@ $('#teamRecMask').addEventListener('click', (e) => {
   if (e.target === $('#teamRecMask')) closeTeamRec();
 });
 
-// Esc 关闭配队弹窗
+// Esc 关闭配队弹窗（管理表格优先）
 document.addEventListener('keydown', (e) => {
-  if (e.key === 'Escape' && !$('#teamRecMask').hidden) closeTeamRec();
+  if (e.key !== 'Escape') return;
+  if (!$('#teamManageMask').hidden) { $('#teamManageMask').hidden = true; return; }
+  if (!$('#teamRecMask').hidden) closeTeamRec();
+});
+
+// ---------- 崩铁·已有角色管理（表格编辑） ----------
+function openTeamManage() {
+  const acc = activeOf('hsr');
+  if (!acc) { toast('请先导入崩铁账号'); return; }
+  renderTeamManage();
+  $('#teamManageMask').hidden = false;
+}
+function renderTeamManage() {
+  const acc = activeOf('hsr');
+  const wrap = $('[data-role="tmTable"]');
+  if (!acc || !wrap) return;
+  const gachaOwned = new Set();
+  (acc.records || []).forEach((r) => { if (r.type === '角色' && Number(r.rank) >= 4) gachaOwned.add(r.name); });
+  const extra = acc.hsrOwnedExtra || {};
+  const rows = Object.entries(srCharInfo)
+    .filter(([, info]) => (Number(info.star) || 0) >= 4)
+    .map(([name, info]) => ({ name, info, gacha: gachaOwned.has(name), tb: name.startsWith('开拓者'), manual: !!extra[name] }))
+    // 分组顺序：默认拥有 → 跃迁获取 → 手动添加 → 未拥有；组内星级降序、名称升序
+    .sort((a, b) => {
+      const grp = (r) => r.tb ? 0 : r.gacha ? 1 : r.manual ? 2 : 3;
+      return grp(a) - grp(b) || (Number(b.info.star) - Number(a.info.star)) || (a.name < b.name ? -1 : 1);
+    });
+  wrap.innerHTML = `<table class="tm-table">
+    <thead><tr><th>角色</th><th>星级</th><th>命途</th><th>属性</th><th>状态</th><th>操作</th></tr></thead>
+    <tbody>${rows.map((r) => {
+      const icon = itemIcon('hsr', r.name, '角色');
+      const status = r.tb ? '<span class="tm-st tb">默认拥有</span>'
+        : r.gacha ? '<span class="tm-st gacha">跃迁获取</span>'
+        : r.manual ? '<span class="tm-st manual">手动添加</span>'
+        : '<span class="tm-st none">未拥有</span>';
+      const act = (r.gacha || r.tb) ? '<span class="tm-st none">—</span>'
+        : `<button class="btn-sm${r.manual ? ' danger' : ''}" data-tm="${r.name.replace(/"/g, '&quot;')}">${r.manual ? '移除' : '添加'}</button>`;
+      return `<tr>
+        <td><div class="tm-name">${icon ? `<img src="${icon}" alt="" onerror="this.style.display='none'">` : ''}<span style="color:${nameColor(r.name)}">${r.name}</span></div></td>
+        <td>${r.info.star}★</td><td>${r.info.path || '—'}</td><td>${r.info.property || '—'}</td>
+        <td>${status}</td><td>${act}</td>
+      </tr>`;
+    }).join('')}</tbody>
+  </table>`;
+  wrap.querySelectorAll('[data-tm]').forEach((b) => {
+    b.addEventListener('click', async () => {
+      const name = b.dataset.tm;
+      acc.hsrOwnedExtra = { ...(acc.hsrOwnedExtra || {}) };
+      if (acc.hsrOwnedExtra[name]) delete acc.hsrOwnedExtra[name];
+      else acc.hsrOwnedExtra[name] = 1;
+      await save();
+      renderTeamManage();
+      renderHsrTeam();
+    });
+  });
+}
+// 按钮动作由全局 data-act 委托处理（见「操作按钮」）
+$('#teamManageMask')?.addEventListener('click', (e) => {
+  if (e.target === $('#teamManageMask')) $('#teamManageMask').hidden = true;
 });
 
 function renderRecords(game) {
@@ -2440,6 +2522,8 @@ document.addEventListener('click', (e) => {
   if (act === 'closeAcctSelect') return closeAcctSelect();
   if (act === 'closeRemark') return closeRemarkEdit();
   if (act === 'closeTeamRec') return closeTeamRec();
+  if (act === 'manageOwned') return openTeamManage();
+  if (act === 'closeTeamManage') { $('#teamManageMask').hidden = true; return; }
   if (act === 'saveRemark') return saveRemark();
   if (act === 'submitLink') return submitLinkUpdate();
   if (act === 'export' && game) return exportData(game);
@@ -2531,8 +2615,8 @@ function setupUidSelects() {
     $$('[data-role="teamTabs"] .seg', teamView).forEach((seg) => {
       seg.addEventListener('click', () => {
         teamTab = seg.dataset.type;
-        // 切换类型时重置筛选条件与页码
-        teamFilter = { path: '', property: '', star: '' };
+        // 切换类型时重置筛选条件与页码（拥有默认回到「全部」）
+        teamFilter = { owned: '', path: '', property: '', star: '' };
         teamPage = 1;
         $$('[data-role="teamTabs"] .seg', teamView).forEach((s) => s.classList.toggle('active', s === seg));
         renderHsrTeam();
