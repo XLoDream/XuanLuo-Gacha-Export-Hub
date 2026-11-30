@@ -1624,6 +1624,13 @@ function renderOverviewPity() {
 }
 
 // ---------- 账号管理（设置）：横向游戏选项卡 + 切换下方账号列表 ----------
+// 各账号保存的抽卡链接概览（game -> uid -> 保存时间），仅用于设置页展示与清除
+let savedLinksMap = {};
+async function refreshSavedLinks() {
+  try { savedLinksMap = (await api.linksList?.()) || {}; } catch { savedLinksMap = {}; }
+  renderAccounts();
+}
+
 let acctTab = null; // 当前选中的游戏标签
 function renderAccounts() {
   const wrap = $('#accountList');
@@ -1648,16 +1655,18 @@ function renderAccounts() {
   const rows = list.length ? list.map((a) => {
     const current = store.active[acctTab] === a.uid;
     const remark = a.remark || '';
+    const savedAt = savedLinksMap[acctTab]?.[a.uid];
     return `<div class="acct-row ${acctTab}${current ? ' current' : ''}">
       <div>
         <div class="acct-uid">
           ${a.uid}
           <span class="acct-remark ${remark ? '' : 'empty'}" data-remark-edit="${acctTab}:${a.uid}" title="点击编辑账号备注">${remark || '添加备注'}</span>
         </div>
-        <div class="acct-meta">${a.records.length} 条记录 · 更新于 ${fmtTime(a.updatedAt)}</div>
+        <div class="acct-meta">${a.records.length} 条记录 · 更新于 ${fmtTime(a.updatedAt)}${savedAt ? ` · 链接保存于 ${fmtTime(savedAt)}` : ''}</div>
       </div>
       ${current ? '<span class="tag-current">当前</span>' : ''}
       <div class="acct-actions">
+        ${savedAt ? `<button class="btn-sm" data-forgetlink="${acctTab}:${a.uid}" title="删除该账号保存的抽卡链接">清除链接</button>` : ''}
         ${current ? '' : `<button class="btn-sm" data-switch="${acctTab}:${a.uid}">切换</button>`}
         <button class="btn-sm danger" data-del="${acctTab}:${a.uid}">删除</button>
       </div>
@@ -1722,6 +1731,14 @@ $('#accountList').addEventListener('click', async (e) => {
     openRemarkEdit(game, uid);
     return;
   }
+  const fl = e.target.closest('[data-forgetlink]');
+  if (fl) {
+    const [game, uid] = fl.dataset.forgetlink.split(':');
+    await api.linksForget?.(game, uid);
+    await refreshSavedLinks();
+    toast('已清除该账号保存的链接');
+    return;
+  }
   const sw = e.target.closest('[data-switch]');
   const del = e.target.closest('[data-del]');
   if (sw) {
@@ -1739,7 +1756,13 @@ $('#accountList').addEventListener('click', async (e) => {
     if (game === 'hsr') renderHsrTeam();
     toast(`已切换到账号 ${uid}`);
     // 切换账号后按该账号最后保存的链接更新一次（无保存链接则跳过，不读缓存避免带去别的账号）
-    if (await api.savedLink?.(game, uid)) fetchOnline(game, undefined, undefined, undefined, 'auto', 'saved');
+    if (await api.savedLink?.(game, uid)) {
+      fetchOnline(game, undefined, undefined, undefined, 'auto', 'saved').then((r) => {
+        if (!r || r.ok || r.superseded || r.error === '该游戏正在更新') return;
+        toast(/过期|未能获取/.test(r.error || '') ? `账号 ${uid} 保存的链接已失效，请在游戏内重新打开「${RECORD_NAME[game]}」` : `账号 ${uid} 更新失败：${r.error}`);
+        refreshSavedLinks();
+      });
+    }
   } else if (del) {
     const [game, uid] = del.dataset.del.split(':');
     // 更新进行中删除会被本次更新的合并结果重新写回，等更新结束再删
@@ -1975,6 +1998,11 @@ const FETCH_API = {
 };
 // 更新优先级：链接 > 手动 > 自动；更高优先级会强制打断正在进行的低优先级更新
 const FETCH_PRIORITY = { auto: 1, manual: 2, link: 3 };
+// 全部游戏：自动更新的超时与链接失效是用户可处理的问题，也要提示；
+// 未找到日志/缓存等环境类错误统一提示「未找到日志或游戏目录」
+const AUTO_NOTIFY = new Set(['genshin', 'hsr', 'zzz', 'wuwa']);
+// 各游戏抽卡历史页在游戏内的名称，用于提示文案
+const RECORD_NAME = { genshin: '历史记录', hsr: '跃迁记录', zzz: '调频记录', wuwa: '唤取记录' };
 // 所有更新共用的连接超时：3 秒内没有拿到任何数据即超时
 const FETCH_DATA_TIMEOUT = 3000;
 const FETCH_TIMEOUT = Symbol('fetchTimeout');
@@ -2059,20 +2087,30 @@ async function fetchOnline(game, link, onProgress, onStage, priority = 'auto', p
       fetching[game] = false;
       if (btn) btn.disabled = false;
       setAbHint(game);
-      if (priority !== 'auto') toast(`「${GAMES[game].name}」3 秒内未获取到数据，已超时`);
-      return { ok: false, error: '3 秒内未获取到数据，已超时', connectTimeout: true };
+      const timeoutMsg = `「${GAMES[game].name}」3 秒内未找到链接或链接过期，请重新在游戏内打开「${RECORD_NAME[game]}」`;
+      // saved 切换更新由切换处自行提示（带账号上下文），此处不重复
+      if (priority !== 'auto' || (AUTO_NOTIFY.has(game) && prefer !== 'saved')) toast(timeoutMsg);
+      return { ok: false, error: timeoutMsg, connectTimeout: true };
     }
     if (req.superseded) return { ok: false, error: '已被更高优先级的更新打断', superseded: true };
     if (!res) return { ok: false, error: '未返回获取结果' };
     if (res.error) {
-      // 自动更新静默失败，避免周期性打扰；手动与链接更新正常提示
-      if (priority !== 'auto') toast(res.error);
-      return { ok: false, error: res.error };
+      // 手动与链接更新提示原文；自动更新：链接失效类提示原文，未找到日志/缓存类统一提示「未找到日志或游戏目录」
+      if (priority !== 'auto') {
+        if (!res.skip) toast(res.error);
+      } else if (AUTO_NOTIFY.has(game) && prefer !== 'saved' && !res.skip) {
+        if (/已过期|链接格式|缺少 authkey|参数不完整/.test(res.error)) toast(res.error);
+        else if (/未找到|暂未找到|缓存中未找到/.test(res.error)) toast(`「${GAMES[game].name}」未找到日志或游戏目录，请先在游戏内打开「${RECORD_NAME[game]}」`);
+      }
+      // 主进程确认链接失效时已自动清除保存链接（鸣潮含在内），刷新设置页展示
+      if (/已过期|未能获取/.test(res.error)) refreshSavedLinks();
+      return { ok: false, error: res.error, skipped: !!res.skip };
     }
     await onStage?.('merge');
     if (req.superseded) return { ok: false, error: '已被更高优先级的更新打断', superseded: true };
     const added = applyUids(game, res.uids);
     await save();
+    refreshSavedLinks(); // 本次成功拉取的链接已由主进程按 uid 保存，刷新设置页展示
     renderGame(game);
     renderOverview();
     renderAccounts();
@@ -2338,7 +2376,7 @@ const LINK_HINTS = {
   genshin: '在游戏内打开「祈愿历史记录」，从网页地址栏复制完整链接（需包含 authkey）。',
   hsr: '在游戏内打开「跃迁记录」，复制包含 authkey 的完整链接。',
   zzz: '在游戏内打开「调频记录」，复制包含 authkey 的完整链接。',
-  wuwa: '粘贴唤取记录链接（含 player_id、record_id 等参数，约 24 小时有效）。',
+  wuwa: '粘贴唤取记录链接（含 player_id、record_id 等参数，约 12 小时有效）。',
 };
 let linkGame = '';
 
@@ -2379,7 +2417,13 @@ $('#acctSelectMask').addEventListener('click', async (e) => {
   // 切换崩铁账号后同步刷新配队页
   if (game === 'hsr') renderHsrTeam();
   // 切换账号后按该账号最后保存的链接更新一次（无保存链接则跳过）
-  if (await api.savedLink?.(game, uid)) fetchOnline(game, undefined, undefined, undefined, 'auto', 'saved');
+  if (await api.savedLink?.(game, uid)) {
+    fetchOnline(game, undefined, undefined, undefined, 'auto', 'saved').then((r) => {
+      if (!r || r.ok || r.superseded || r.error === '该游戏正在更新') return;
+      toast(/过期|未能获取/.test(r.error || '') ? `账号 ${uid} 保存的链接已失效，请在游戏内重新打开「${RECORD_NAME[game]}」` : `账号 ${uid} 更新失败：${r.error}`);
+      refreshSavedLinks();
+    });
+  }
 });
 
 // ---------- 操作按钮 ----------
@@ -2571,6 +2615,7 @@ const ICONS = new Proxy({}, {
 
   GAME_ORDER.forEach(renderGame);
   renderOverview();
+  refreshSavedLinks();
 
   // 当前所在游戏视图每 20 分钟自动更新一次记录（可在设置中开关）
   const AUTO_UPDATE_INTERVAL = 20 * 60 * 1000;

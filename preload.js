@@ -58,6 +58,8 @@ contextBridge.exposeInMainWorld('api', {
   openZzzCacheDir: () => ipcRenderer.invoke('zzz:openCacheDir'),
   fetchWuwa: (knownKeys, link, allowScan = true, uid, prefer) => ipcRenderer.invoke('wuwa:fetch', knownKeys, link, allowScan, uid, prefer),
   savedLink: (game, uid) => ipcRenderer.invoke('link:get', game, uid),
+  linksList: () => ipcRenderer.invoke('links:list'),
+  linksForget: (game, uid) => ipcRenderer.invoke('links:forget', game, uid),
   importWuwaExcel: () => ipcRenderer.invoke('wuwa:importExcel'),
   copyWuwaUrl: () => ipcRenderer.invoke('wuwa:copyUrl'),
   openWuwaCacheDir: () => ipcRenderer.invoke('wuwa:openCacheDir'),

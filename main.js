@@ -76,9 +76,16 @@ function writeConfig(cfg) {
 // 每次成功拉取后把所用链接按 uid 存入 app.config.json（links[game][uid]）；
 // 默认更新读游戏缓存最后的链接（按游戏内最后打开的账号更新），失效回退该账号保存链接；
 // 切换账号后（prefer='saved'）只用该账号自己保存的链接，避免被缓存带去别的账号
+// 链接统一 12 小时过期（服务端约 24 小时失效，取半保守），读取时惰性清除
+const LINK_TTL_MS = 12 * 60 * 60 * 1000;
 function savedLink(game, uid) {
   if (!uid) return '';
-  try { return readConfig().links?.[game]?.[String(uid)]?.url || ''; } catch { return ''; }
+  try {
+    const rec = readConfig().links?.[game]?.[String(uid)];
+    if (!rec?.url) return '';
+    if (Date.now() - (rec.savedAt || 0) > LINK_TTL_MS) { forgetLinks(game, uid); return ''; }
+    return rec.url;
+  } catch { return ''; }
 }
 function rememberLink(game, uid, url) {
   if (!uid || !url) return;
@@ -293,6 +300,23 @@ ipcMain.handle('store:removeAccount', (e, game, uid) => {
 
 // 查询账号是否有保存链接（渲染进程切换账号后据此决定是否触发 saved 更新）
 ipcMain.handle('link:get', (e, game, uid) => savedLink(game, uid));
+
+// 链接管理：只返回 uid → 保存时间，不把带 authkey 的完整链接发给渲染进程；超过 12 小时的顺带清除
+ipcMain.handle('links:list', () => {
+  try {
+    const out = {};
+    const links = readConfig().links || {};
+    for (const g of Object.keys(links)) {
+      for (const u of Object.keys(links[g])) {
+        const rec = links[g][u] || {};
+        if (Date.now() - (rec.savedAt || 0) > LINK_TTL_MS) { forgetLinks(g, u); continue; }
+        (out[g] || (out[g] = {}))[u] = rec.savedAt || 0;
+      }
+    }
+    return out;
+  } catch { return {}; }
+});
+ipcMain.handle('links:forget', (e, game, uid) => { forgetLinks(game, uid); return true; });
 
 // ---------- 应用设置 ----------
 ipcMain.handle('settings:save', (e, patch) => {
@@ -532,6 +556,7 @@ async function genshinFetch(e, knownLatest, link, uid, prefer, allowFallback) {
   const authExpired = () => {
     // 缓存链接失效：回退该账号保存链接重试一次
     if (allowFallback && found.from === 'cache' && saved) return genshinFetch(e, knownLatest, saved, uid, prefer, false);
+    if (saved && found.url === saved) forgetLinks('genshin', uid); // 保存链接确认过期：清除，避免每次切换都失败
     return { error: 'authkey 已过期，请重新在游戏内打开「历史记录」后再试' };
   };
 
@@ -667,6 +692,7 @@ async function hsrFetch(e, knownLatest, link, uid, prefer, allowFallback) {
   const authExpired = () => {
     // 缓存链接失效：回退该账号保存链接重试一次
     if (allowFallback && found.from === 'cache' && saved) return hsrFetch(e, knownLatest, saved, uid, prefer, false);
+    if (saved && found.url === saved) forgetLinks('hsr', uid); // 保存链接确认过期：清除，避免每次切换都失败
     return { error: 'authkey 已过期，请重新在游戏内打开「跃迁记录」后再试' };
   };
 
@@ -843,6 +869,7 @@ async function zzzFetch(e, knownLatest, link, uid, prefer, allowFallback) {
   const authExpired = () => {
     // 缓存链接失效：回退该账号保存链接重试一次
     if (allowFallback && found.from === 'cache' && saved) return zzzFetch(e, knownLatest, saved, uid, prefer, false);
+    if (saved && found.url === saved) forgetLinks('zzz', uid); // 保存链接确认过期：清除，避免每次切换都失败
     return { error: 'authkey 已过期，请重新在游戏内打开「调频记录」后再试' };
   };
 
@@ -1190,7 +1217,8 @@ async function wuwaFetch(ev, knownKeys, link, allowScan, uid, prefer, allowFallb
     if (!anySuccess) {
       // 缓存链接失效：回退该账号保存链接重试一次
       if (allowFallback && found.from === 'cache' && saved) return wuwaFetch(ev, knownKeys, saved, allowScan, uid, prefer, false);
-      return { error: `未能获取到数据，链接可能已过期（约 24 小时有效），请重新获取${lastErr ? `（${lastErr}）` : ''}` };
+      if (saved && found.url === saved) forgetLinks('wuwa', uid); // 保存链接拉取失败：自动清除，避免每次切换都失败
+      return { error: `未能获取到数据，链接可能已过期（约 12 小时有效），请重新获取${lastErr ? `（${lastErr}）` : ''}` };
     }
     if (!list.length) return { error: '链接有效但没有唤取记录' };
 
