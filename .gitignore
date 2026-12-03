@@ -8,3 +8,4 @@ Thumbs.db
 launcher/*.exe
 launcher/*.pdb
 .trae-html-share-packages/
+.trae/skills/
