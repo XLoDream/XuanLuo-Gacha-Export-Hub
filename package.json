@@ -1,7 +1,7 @@
 {
   "name": "gacha-export-hub",
   "productName": "XuanLuo Gacha Export Hub",
-  "version": "1.9.7",
+  "version": "1.9.8",
   "description": "XuanLuo Gacha Export Hub",
   "main": "main.js",
   "repository": {
@@ -19,6 +19,7 @@
     "productName": "XuanLuo Gacha Export Hub",
     "files": [
       "main.js",
+      "main/**/*",
       "preload.js",
       "app.js",
       "index.html",
